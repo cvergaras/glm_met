@@ -22,6 +22,9 @@ HOURLY_VARS = [
 
 MODELS = ("best_match", "era5_land", "era5")
 
+RATE_LIMIT_WAIT_S = 61
+RATE_LIMIT_WAITS = 10
+
 
 def _request_chunk(lat, lon, start_date, end_date, model, hourly=HOURLY_VARS,
                    extra_params=None, retries=3):
@@ -38,16 +41,30 @@ def _request_chunk(lat, lon, start_date, end_date, model, hourly=HOURLY_VARS,
     if extra_params:
         params.update(extra_params)
 
-    for attempt in range(retries):
+    rate_limited = 0
+    attempt = 0
+    while attempt < retries:
         try:
             resp = requests.get(ARCHIVE_URL, params=params, timeout=120)
         except requests.ConnectionError as e:
             if attempt == retries - 1:
                 raise SystemExit(f"[ERROR] Could not reach Open-Meteo: {e}")
             time.sleep(2 ** attempt)
+            attempt += 1
+            continue
+        # The free API also limits requests per minute, and a multi-decade
+        # hourly fetch (a projection's reference period) can hit it. That
+        # limit clears within a minute, so wait it out rather than fail.
+        if (resp.status_code == 429 and 'minute' in resp.text.lower()
+                and rate_limited < RATE_LIMIT_WAITS):
+            rate_limited += 1
+            print("[INFO] Open-Meteo per-minute limit reached; waiting "
+                  f"{RATE_LIMIT_WAIT_S} s")
+            time.sleep(RATE_LIMIT_WAIT_S)
             continue
         if resp.status_code in (429, 500, 502, 503, 504) and attempt < retries - 1:
             time.sleep(2 ** attempt)
+            attempt += 1
             continue
         if not resp.ok:
             try:
@@ -63,6 +80,9 @@ class OpenMeteoSource(MetSource):
     """ERA5 / ERA5-Land hourly data from the Open-Meteo archive API (no API key)."""
 
     name = 'openmeteo'
+    # Open-Meteo's archive API is ERA5/ERA5-Land, which is published on a
+    # roughly five-day delay.
+    production_lag_days = 5
     timestep = 'hourly'
 
     def __init__(self, model='best_match'):

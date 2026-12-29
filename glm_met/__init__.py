@@ -1,4 +1,4 @@
-"""Build GLM meteorological forcing files from Open-Meteo, SILO or Google Earth Engine."""
+"""Build GLM meteorological forcing files from Open-Meteo, SILO, BARRA-C2 or Google Earth Engine."""
 
 __version__ = '0.2.0'
 
@@ -8,8 +8,9 @@ def fetch_met(lat, lon, start, end, tz_offset=0, source='openmeteo',
     """Fetch meteorological data and return a GLM-ready DataFrame.
 
     Parameters mirror the CLI: source is 'openmeteo' (default), 'silo'
-    (needs email=...) or 'gee' (needs project=...); start/end are
-    'YYYY-MM-DD' strings; tz_offset is the GLM timezone (hours from UTC).
+    (needs email=...), 'barra' (Australia only, no account needed) or
+    'gee' (needs project=...); start/end are 'YYYY-MM-DD' strings;
+    tz_offset is the GLM timezone (hours from UTC).
     """
     from .core import finalize
     from .sources import get_source

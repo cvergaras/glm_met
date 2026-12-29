@@ -51,3 +51,17 @@ def test_bad_request_exits(openmeteo_payload):
         raised = True
         assert 'Latitude' in str(e)
     assert raised
+
+
+@responses.activate
+def test_per_minute_rate_limit_is_waited_out(monkeypatch):
+    import glm_met.sources.openmeteo as om
+    waits = []
+    monkeypatch.setattr(om.time, 'sleep', waits.append)
+    responses.add(responses.GET, om.ARCHIVE_URL, status=429,
+                  json={'error': True, 'reason': 'Minutely API request limit '
+                        'exceeded. Please try again in one minute.'})
+    responses.add(responses.GET, om.ARCHIVE_URL, json={'hourly': {'time': []}})
+    payload = om._request_chunk(-20.3, 119.5, '2000-01-01', '2000-01-02', 'best_match')
+    assert payload == {'hourly': {'time': []}}
+    assert waits == [om.RATE_LIMIT_WAIT_S]

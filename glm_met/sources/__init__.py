@@ -1,5 +1,5 @@
 def get_source(name, **options):
-    """Return a MetSource instance by name ('openmeteo', 'silo' or 'gee')."""
+    """Return a MetSource instance by name ('openmeteo', 'silo', 'barra' or 'gee')."""
     if name == 'openmeteo':
         from .openmeteo import OpenMeteoSource
         return OpenMeteoSource(model=options.get('model', 'best_match'))
@@ -7,6 +7,9 @@ def get_source(name, **options):
         from .silo import SiloSource
         return SiloSource(email=options.get('email'),
                           model=options.get('model', 'best_match'))
+    if name == 'barra':
+        from .barra import BarraSource
+        return BarraSource()
     if name == 'gee':
         try:
             import ee  # noqa: F401

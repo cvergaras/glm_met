@@ -156,6 +156,9 @@ class SiloSource(MetSource):
     """
 
     name = 'silo'
+    # SILO daily grids run to yesterday, but the hourly shape comes
+    # from Open-Meteo's ERA5 archive, so the pair is bounded by ERA5.
+    production_lag_days = 5
     timestep = 'hourly'
 
     def __init__(self, email, model='best_match'):
