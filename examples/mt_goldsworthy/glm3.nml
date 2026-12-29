@@ -1,0 +1,17 @@
+&glm_setup
+   sim_name = 'mt_goldsworthy'
+/
+&morphometry
+   lake_name = 'MountGoldsworthy'
+   ! hub_typology.xlsx, Pilbara hub: former townsite/locality point, not a
+   ! surveyed pit centroid -- refine against imagery before final setup.
+   latitude = -20.34194
+   longitude = 119.51833
+/
+&time
+   timefmt = 2
+   start = '2000-01-01 00:00'
+   stop = '2100-12-31 23:00'
+   dt = 3600
+   timezone = 8
+/

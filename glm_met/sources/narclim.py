@@ -41,6 +41,8 @@ from ..climate.biascorrect import (apply_soil_offsets, bias_correct,
                                    soil_air_offsets)
 from ..climate.deltas import PERIOD_CENTRES, REFERENCE_PERIOD
 from ..climate.wateryear import splice
+from ..precip import (MIN_SNOW_MM_PER_YEAR, calibrate_snow_threshold,
+                      snow_mm_per_year, split_phase)
 from .base import MetSource
 
 DODS_ROOT = ("https://thredds.nci.org.au/thredds/dodsC/zz63/NARCliM2-0/"
@@ -648,6 +650,12 @@ class NarclimProjectionSource(MetSource):
 
         print("[INFO] Bias-correcting with quantile delta mapping (per calendar "
               "month, 30-year moving windows)")
+        # NARCliM's 'pr' is total precipitation, so it is corrected against
+        # rain plus snow and split into the two afterwards.
+        snow_mm = snow_mm_per_year(obs_ref)
+        obs_phases = obs_ref
+        if 'Snow' in obs_ref.columns:
+            obs_ref = obs_ref.assign(Rain=obs_ref['Rain'] + obs_ref['Snow'])
         corrected = bias_correct(obs_ref, hist_ref, fut)
 
         offsets = (soil_air_offsets(obs_ref) if 'SoilTemp' in observed.columns
@@ -656,16 +664,15 @@ class NarclimProjectionSource(MetSource):
             corrected = apply_soil_offsets(corrected, offsets)
         if 'Snow' in observed.columns:
             corrected['Snow'] = 0.0
-            # Hourly m/day values -> mean annual snowfall in mm water equivalent.
-            years = max(len(observed) / (24 * 365.25), 1.0)
-            snow_mm = observed['Snow'].sum() / 24.0 * 1000.0 / years
-            if snow_mm >= 1.0:
-                print("[WARN] NARCliM2.0 publishes no hourly snowfall; Snow is "
-                      "zero in the projected part although the observations "
-                      f"average {snow_mm:.0f} mm w.e. a year.")
 
         self.provenance = self._summarise(cell, obs_ref, hist_ref, fut, corrected,
                                           offsets, splice_date)
+        if snow_mm >= MIN_SNOW_MM_PER_YEAR:
+            corrected = self._split_snow(obs_phases, obs_ref, hist_ref, corrected,
+                                         snow_mm)
+        processing = getattr(self.base, 'processing', None)
+        if processing:
+            self.provenance['observations'] = processing
 
         last_obs = obs_times.max()
         projected = corrected[pd.DatetimeIndex(corrected['time']) > last_obs]
@@ -681,6 +688,38 @@ class NarclimProjectionSource(MetSource):
         combined = combined[(times >= start_ts)
                             & (times <= end_ts + pd.Timedelta(hours=23))]
         return combined.reset_index(drop=True)
+
+    def _split_snow(self, obs_phases, obs_total, hist_ref, corrected, snow_mm):
+        """Split corrected precipitation into rain and snow by wet-bulb temperature.
+
+        The threshold is the one that reproduces the observed snowfall from
+        observed weather, so future snow declines as the air warms. Splitting
+        the corrected model over the reference period too shows whether the
+        model's cold and wet hours coincide as they do in the observations.
+        """
+        threshold = calibrate_snow_threshold(obs_phases)
+        past = split_phase(bias_correct(obs_total, hist_ref, hist_ref), threshold)
+        corrected = split_phase(corrected, threshold)
+        years = pd.DatetimeIndex(corrected['time']).year
+        w0, w1 = self.diagnostic_window
+        future_mm = snow_mm_per_year(corrected[(years >= w0) & (years <= w1)])
+        past_mm = snow_mm_per_year(past)
+        print(f"[INFO] Snow (mm water equivalent/yr): observed {snow_mm:.0f}, "
+              f"model {self.reference[0]}-{self.reference[1]} {past_mm:.0f}, "
+              f"{w0}-{w1} {future_mm:.0f} (wet-bulb threshold {threshold:+.2f} degC)")
+        if abs(past_mm / snow_mm - 1.0) > 0.25:
+            print("[WARN] The corrected model's past snowfall is more than 25% "
+                  "from the observed one; treat projected snow with caution.")
+        self.provenance['snow'] = {
+            'method': 'corrected total precipitation split by wet-bulb '
+                      'temperature (Stull 2011), threshold fitted to the '
+                      'observed snowfall',
+            'wet_bulb_threshold_degC': round(threshold, 2),
+            'observed_mm_we_per_yr': round(snow_mm, 1),
+            'model_reference_mm_we_per_yr': round(past_mm, 1),
+            'model_future_mm_we_per_yr': round(future_mm, 1),
+        }
+        return corrected
 
     def _summarise(self, cell, obs_ref, hist_ref, fut, corrected, offsets,
                    splice_date):

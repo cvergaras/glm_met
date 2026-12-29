@@ -4,6 +4,7 @@ import numpy as np
 import pandas as pd
 import requests
 
+from ..precip import disaggregate_daily, print_summary
 from ..utils import longwave_incoming, saturation_vapor_pressure_hpa
 from .base import MetSource
 from .openmeteo import OpenMeteoSource
@@ -78,11 +79,22 @@ def _nearest_stations(lat, lon, n=5):
             .reset_index(drop=True))
 
 
+def print_nearest_stations(lat, lon):
+    try:
+        stations = _nearest_stations(lat, lon)
+        print("[INFO] SILO DataDrill is gridded data interpolated from BoM "
+              "stations; nearest to this site:")
+        for _, s in stations.iterrows():
+            print(f"[INFO]   {int(s['number']):>6d} {s['name']} "
+                  f"({s['state']}), {s['distance_km']:.0f} km")
+    except Exception as e:
+        print(f"[WARN] Could not retrieve nearby SILO stations: {e}")
+
+
 def _print_adjustment_summary(base, daily):
     """Report how far the SILO daily values moved the Open-Meteo base series."""
     om = base.assign(_day=base['time'].dt.normalize()).groupby('_day').agg(
         om_temp=('AirTemp', 'mean'),
-        om_rain=('Rain', 'mean'),      # mean intensity m/day == daily total m
         om_sw=('ShortWave', 'mean'),
     )
     rep = om.join(daily, how='left')
@@ -95,8 +107,6 @@ def _print_adjustment_summary(base, daily):
     sw_factor = (rep['rad_wm2'] / rep['om_sw'].replace(0, np.nan)).dropna()
     print(f"[INFO]   AirTemp daily offset: mean {temp_offset.mean():+.2f} degC, "
           f"mean magnitude {temp_offset.abs().mean():.2f} degC")
-    print(f"[INFO]   Rain total: SILO {rep['rain_m'].sum() * 1000:.0f} mm "
-          f"vs Open-Meteo {rep['om_rain'].sum() * 1000:.0f} mm")
     print(f"[INFO]   ShortWave daily factor: mean {sw_factor.mean():.2f} "
           f"(range {sw_factor.min():.2f} to {sw_factor.max():.2f})")
 
@@ -106,8 +116,8 @@ def _adjust_hourly_to_daily(base, daily):
 
     AirTemp: additive daily offset to match SILO's (max+min)/2.
     ShortWave: multiplicative daily factor to match SILO's daily-mean radiation.
-    Rain: multiplicative daily factor to match SILO's daily total; SILO rain on
-    a dry Open-Meteo day is spread uniformly. RelHum is recomputed from SILO
+    Rain and Snow: scaled together so each 9 am to 9 am gauge day matches SILO's
+    total (see glm_met.precip). RelHum is recomputed from SILO
     vapour pressure against the adjusted temperature, and LongWave re-derived.
     """
     df = base.copy()
@@ -130,14 +140,10 @@ def _adjust_hourly_to_daily(base, daily):
     sw_rows = have & sw_factor.notna()
     df.loc[sw_rows, 'ShortWave'] *= sw_factor[sw_rows]
 
-    # Mean hourly intensity (m/day) numerically equals the daily total in m.
-    om_rain_mean = df.groupby('_day')['Rain'].transform('mean')
-    wet = have & (df['rain_m'] > 0)
-    scalable = wet & (om_rain_mean > 0)
-    df.loc[scalable, 'Rain'] *= (df['rain_m'] / om_rain_mean)[scalable]
-    uniform = wet & (om_rain_mean <= 0)
-    df.loc[uniform, 'Rain'] = df.loc[uniform, 'rain_m']
-    df.loc[have & (df['rain_m'] <= 0), 'Rain'] = 0.0
+    precip, summary = disaggregate_daily(base, daily['rain_m'] * 1000.0, 'end')
+    print_summary(summary, 'Open-Meteo')
+    df['Rain'] = precip['Rain'].to_numpy()
+    df['Snow'] = precip['Snow'].to_numpy()
 
     rh = (100.0 * df['vp_hpa'] / saturation_vapor_pressure_hpa(df['AirTemp'])).clip(0, 100)
     df.loc[have, 'RelHum'] = rh[have]
@@ -172,19 +178,25 @@ class SiloSource(MetSource):
                 f"[ERROR] SILO only covers Australia (lat {LAT_RANGE}, lon {LON_RANGE}); "
                 f"got lat={lat}, lon={lon}. Use --source openmeteo instead."
             )
-        try:
-            stations = _nearest_stations(lat, lon)
-            print("[INFO] SILO DataDrill is gridded data interpolated from BoM "
-                  "stations; nearest to this site:")
-            for _, s in stations.iterrows():
-                print(f"[INFO]   {int(s['number']):>6d} {s['name']} "
-                      f"({s['state']}), {s['distance_km']:.0f} km")
-        except Exception as e:
-            print(f"[WARN] Could not retrieve nearby SILO stations: {e}")
+        print_nearest_stations(lat, lon)
 
-        daily = _fetch_silo_daily(lat, lon, start, end, self.email)
-        base = OpenMeteoSource(model=self.model).fetch(lat, lon, start, end, tz_offset)
+        # A day either side where it exists, so the 9 am gauge days are whole.
+        start_ts, end_ts = pd.Timestamp(start), pd.Timestamp(end)
+        pad_start = (start_ts - pd.Timedelta(days=1)).strftime('%Y-%m-%d')
+        last = max(end_ts, min(end_ts + pd.Timedelta(days=1),
+                               pd.Timestamp(self.available_until())))
+        pad_end = last.strftime('%Y-%m-%d')
+        daily = _fetch_silo_daily(lat, lon, pad_start, pad_end, self.email)
+        base = OpenMeteoSource(model=self.model).fetch(lat, lon, pad_start, pad_end,
+                                                       tz_offset)
         adjusted = _adjust_hourly_to_daily(base, daily)
+
+        def trim(df):
+            keep = ((df['time'] >= start_ts)
+                    & (df['time'] <= end_ts + pd.Timedelta(hours=23)))
+            return df[keep].reset_index(drop=True)
+        base, adjusted = trim(base), trim(adjusted)
+        daily = daily[(daily.index >= start_ts) & (daily.index <= end_ts)]
         # kept for post-fetch reporting (e.g. the CLI --plot option)
         self.comparison = {'base': base, 'daily': daily, 'adjusted': adjusted}
         return adjusted

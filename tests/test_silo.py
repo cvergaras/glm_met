@@ -3,6 +3,7 @@ import pandas as pd
 import pytest
 import responses
 
+from glm_met.precip import gauge_day
 from glm_met.sources.openmeteo import ARCHIVE_URL
 from glm_met.sources.silo import DATADRILL_URL, SiloSource, _fetch_silo_daily
 
@@ -55,16 +56,17 @@ def test_silo_corrected_hourly_matches_daily_aggregates(silo_body, openmeteo_au_
         # daily mean temperature matches SILO (max+min)/2
         assert rows['AirTemp'].mean() == pytest.approx(
             silo.loc[d, 'temp_mean'], abs=0.01)
-        # daily rain total (mean intensity in m/day) matches SILO
-        assert rows['Rain'].mean() == pytest.approx(
-            silo.loc[d, 'rain_m'], abs=1e-6)
         # daily mean shortwave matches SILO radiation
         if rows['ShortWave'].mean() > 0:
             assert rows['ShortWave'].mean() == pytest.approx(
                 silo.loc[d, 'rad_wm2'], rel=0.01)
 
-    # dry SILO days are fully dry, wet days are wet
-    d_dry = pd.Timestamp('2020-01-30')
-    assert df.loc[day == d_dry, 'Rain'].sum() == 0
+    # rain plus snow over each whole 9 am to 9 am gauge day matches SILO's total
+    label, _ = gauge_day(df['time'], 'end')
+    total = (df['Rain'] + df['Snow']).groupby(label).agg(['mean', 'size'])
+    whole = total[total['size'] == 24]
+    assert len(whole) >= 10
+    for d, value in whole['mean'].items():
+        assert value == pytest.approx(silo.loc[d, 'rain_m'], abs=1e-6)
     assert df['RelHum'].between(0, 100).all()
     assert not np.isnan(df['LongWave']).any()

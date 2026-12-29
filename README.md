@@ -20,6 +20,7 @@ That's it — this uses the Open-Meteo archive (ERA5 family reanalysis) and need
 | `openmeteo` (default) | Global, 1940–present | hourly | none | ERA5 / ERA5-Land via the free [Open-Meteo archive API](https://open-meteo.com/en/docs/historical-weather-api) |
 | `silo` | Australia, 1889–present | hourly | email address only | **SILO-corrected hourly**: Open-Meteo hourly base, adjusted per day so temperature, rain and solar match [SILO](https://www.longpaddock.qld.gov.au/silo/)'s station-interpolated daily grids |
 | `barra` | Australia, 1979–present (~5 month lag) | hourly | none | [BARRA-C2](https://doi.org/10.25914/jz7g-x858), the Bureau of Meteorology's ~4.4 km convective-scale reanalysis, via NCI's public THREDDS server. Provides RelHum and LongWave directly (not estimated) |
+| `barra-silo` (recommended for Australia) | Australia, 1979–present (~5 month lag) | hourly | email address only | BARRA-C2, with rain and snow totals from SILO's gauge-based daily grids |
 | `gee` | Global, 1950–present | hourly | Google Cloud project registered with Earth Engine | Original ERA5-Land path; kept for users who already have credentials (`pip install .[gee]`) |
 
 ```bash
@@ -34,6 +35,9 @@ glm-met glm3.nml --source silo --email you@example.com   # or set GLM_MET_SILO_E
 
 # Australia, BARRA-C2 kilometre-scale reanalysis (no account needed)
 glm-met glm3.nml --source barra
+
+# Australia, BARRA-C2 with SILO rain and snow totals (recommended)
+glm-met glm3.nml --source barra-silo --email you@example.com
 
 # legacy Google Earth Engine path
 pip install .[gee]
@@ -108,7 +112,7 @@ glm-met futures --lat -20.342 --lon 119.518 --narclim --scenario ssp370
 is the WRF regional climate model driven by five CMIP6 models in two physics
 configurations -- ten runs -- from 1951 to 2100 under SSP1-2.6, SSP2-4.5 and
 SSP3-7.0, published hourly on NCI's public THREDDS server. It provides every
-GLM input except soil temperature and snow.
+GLM input except soil temperature and hourly snow.
 
 1. **Grid cell.** The 4 km south-east Australia grid (`NARCliM2-0-SEAus-04`)
    where the site is well inside it, else the 18 km Australasian grid
@@ -146,7 +150,13 @@ GLM input except soil temperature and snow.
    over 1985-2014 and added to the corrected air temperature, which keeps the
    observed soil-air relationship (and so the ground heat flux) while the soil
    warms with the air.
-5. **Calendars.** NorESM2-MM (365-day) and UKESM1-0-LL (360-day) years are
+5. **Snow.** NARCliM2.0's `pr` is total precipitation, so it is corrected
+   against observed rain plus snow, then split by wet-bulb temperature (Stull
+   2011). The threshold is the one that reproduces the observed snowfall over
+   1985-2014, so snow declines as the air warms. The run prints the corrected
+   model's past snowfall beside the observed one. Where snow averages under
+   1 mm water equivalent a year it is set to zero.
+6. **Calendars.** NorESM2-MM (365-day) and UKESM1-0-LL (360-day) years are
    stretched to the real calendar by repeating whole days, never single
    hours, so the diurnal cycle is intact.
 
@@ -155,8 +165,7 @@ correction for each variable; both go into `<output>.provenance.json`. Limits:
 the correction is univariate (joint behaviour of, e.g., temperature and
 humidity is the model's); it assumes the 1985-2014 bias persists; one member is
 one realisation of decadal variability, so run the dry and wet cases too; a
-grid-cell value is not a lake-surface value; Snow is zero in the projected
-part; and the downloads take time (about 25 s per variable-year at 8 parallel
+grid-cell value is not a lake-surface value; and the downloads take time (about 25 s per variable-year at 8 parallel
 requests; `GLM_MET_NARCLIM_WORKERS` changes that), cached in
 `~/.cache/glm_met/narclim` so later runs, other cases at the same site, and
 re-runs after an interruption are fast.
@@ -359,7 +368,7 @@ time,AirTemp,ShortWave,LongWave,RelHum,WindSpeed,Rain,Snow,SoilTemp
 | RelHum | % | |
 | WindSpeed | m/s | |
 | Rain | **m/day** (GLM's default rain intensity, even in hourly files) | `rain_factor = 1.0` |
-| Snow | m/day water-equivalent | `snow_sw = .true.` if used |
+| Snow | m/day. GLM reads this as fresh-snow **depth** and takes a tenth as water. `barra-silo` writes depth (10 x water equivalent); the other sources write water equivalent unless given `--snow-units depth` | `snow_sw = .true.` if used |
 | SoilTemp | °C (~0–7 cm depth) | extra column; ignored by GLM |
 
 Times are local standard time (the nml `timezone` offset applied to UTC data).
@@ -372,15 +381,34 @@ Open-Meteo and SILO do not provide incoming longwave radiation, so `LongWave` is
 
 Point extraction of the Bureau of Meteorology's [BARRA-C2](https://doi.org/10.25914/jz7g-x858) reanalysis (~4.4 km grid, hourly, 1979–present with roughly a 5-month production lag) from NCI's public THREDDS server — no login or API key needed. Unlike Open-Meteo/ERA5, BARRA-C2 supplies `RelHum` and `LongWave` directly from the model rather than as derived estimates, and is downscaled specifically for the Australian region so it can resolve terrain and coastline effects the ~9–25 km global reanalyses miss. `WindSpeed` is BARRA-C2's `sfcWind`; `SoilTemp` uses the shallowest (0.05 m) soil layer (`tsl`), which BARRA-C2 only publishes 3-hourly — it's linearly interpolated onto the hourly output. BARRA-C2 has occasional stretches with no `LongWave` at a cell while the other fields are present (108 h in late May 2018 at Mt Goldsworthy); these are filled with the clear-sky estimate from air temperature and humidity, scaled by BARRA's own ratio to it over the surrounding month, and the run reports how many hours were filled.
 
+### BARRA-C2 with SILO precipitation (`--source barra-silo`, Australia only)
+
+BARRA-C2 does not assimilate rain gauges and can be far too wet: 585 mm/yr at Mt Goldsworthy over 1985-2014 against SILO's 388. SILO sets how much falls each day, BARRA-C2 sets when:
+
+| Column | Observed part | Projected part (`--projection-method narclim`) |
+|---|---|---|
+| AirTemp, LongWave, RelHum, WindSpeed | BARRA-C2 | NARCliM2.0, bias-corrected against BARRA-C2 |
+| ShortWave | BARRA-C2 | NARCliM2.0, bias-corrected per month and hour |
+| Rain | SILO daily total on BARRA-C2 hourly timing, less snow | NARCliM2.0 total precipitation, bias-corrected against the observed part's rain + snow, less snow |
+| Snow | BARRA-C2's hourly snow share of the SILO total | Wet-bulb temperature split of that corrected total |
+| SoilTemp | BARRA-C2 (3-hourly, interpolated) | Corrected AirTemp + observed soil-air offset |
+
+- **Gauge days** run 9 am to 9 am and are labelled with the day they end.
+- **SILO wet, BARRA-C2 wet** (over 0.2 mm): the BARRA-C2 hours are scaled to SILO's total.
+- **SILO wet, BARRA-C2 dry**: the hourly pattern is borrowed from a day in the same calendar month with a similar SILO total; its phase comes from the actual wet-bulb temperature.
+- **SILO dry**: zero.
+
+Daily totals match SILO; the hour and peak intensity of a storm are modelled, not measured. The run also compares BARRA-C2 temperature and shortwave with SILO (they are not adjusted) and warns when they are far apart, for instance because the grid and the site differ in elevation. Gauges under-catch snow, so totals at snowy sites may be low.
+
 ### SILO-corrected hourly (`--source silo`)
 
 For Australian sites, SILO's daily grids (interpolated from Bureau of Meteorology stations) are usually closer to ground truth than raw reanalysis, but they are daily and lack wind and longwave. This source keeps the hourly *shape* from Open-Meteo and forces the daily *aggregates* to match SILO:
 
 - **AirTemp**: shifted per day so the daily mean equals SILO's `(max_temp + min_temp)/2`
-- **Rain**: scaled per day so the daily total equals SILO's `daily_rain` (SILO rain on a reanalysis-dry day is spread uniformly; SILO-dry days are zeroed)
+- **Rain**: scaled per day so the daily total equals SILO's `daily_rain` over the 9 am to 9 am gauge day, together with Snow, by the method described under `barra-silo`
 - **ShortWave**: scaled per day so the daily mean equals SILO's `radiation`
 - **RelHum**: recomputed from SILO's vapour pressure against the adjusted temperature
-- **WindSpeed / Snow / SoilTemp**: Open-Meteo passthrough; **LongWave** re-derived from the adjusted values
+- **WindSpeed / SoilTemp**: Open-Meteo passthrough; **LongWave** re-derived from the adjusted values
 
 Each run reports the nearest BoM stations feeding SILO's interpolation at your site (with distances) and an adjustment summary (days matched, temperature offset, rain totals, shortwave factors), so you can see exactly what SILO changed. Add `--plot [file.png]` for a daily-aggregate comparison figure of raw ERA5 vs SILO vs the adjusted output (`pip install .[plots]` for matplotlib).
 

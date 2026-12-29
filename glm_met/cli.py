@@ -26,13 +26,21 @@ def build_parser():
 
     fetch = sub.add_parser('fetch', help='Fetch data and write met.csv (default command)')
     fetch.add_argument('nml_file', help='Path to glm3.nml file')
-    fetch.add_argument('--source', choices=['openmeteo', 'silo', 'barra', 'gee'], default=None,
-                       help='Data source (default: openmeteo)')
+    fetch.add_argument('--source',
+                       choices=['openmeteo', 'silo', 'barra', 'barra-silo', 'gee'],
+                       default=None,
+                       help='Data source (default: openmeteo). For Australia, '
+                            'barra-silo is recommended: BARRA-C2 hourly data with '
+                            'gauge-based SILO rain and snow totals')
     fetch.add_argument('--start', help='Start date (YYYY-MM-DD); default from nml')
     fetch.add_argument('--end', help='End date (YYYY-MM-DD); default from nml')
     fetch.add_argument('--output', default='met.csv', help='Output CSV file')
     fetch.add_argument('--rain-units', choices=['m/day', 'mm/day', 'mm/hour'],
                        default='m/day', help="Rain/Snow units (GLM default: m/day)")
+    fetch.add_argument('--snow-units', choices=['depth', 'water-equivalent'],
+                       help='Snow as fresh-snow depth, which is what GLM reads '
+                            '(default for barra-silo), or as water equivalent '
+                            '(default for the other sources)')
     fetch.add_argument('--model', choices=['best_match', 'era5_land', 'era5'],
                        default='best_match', help='Open-Meteo reanalysis model')
     fetch.add_argument('--email',
@@ -165,7 +173,7 @@ def run_fetch(args):
             source_name = 'openmeteo'
 
     email = args.email or os.environ.get('GLM_MET_SILO_EMAIL')
-    if source_name == 'silo' and not email:
+    if source_name in ('silo', 'barra-silo') and not email:
         raise SystemExit("[ERROR] SILO needs an email address: "
                          "pass --email or set GLM_MET_SILO_EMAIL")
 
@@ -189,12 +197,16 @@ def run_fetch(args):
                         project=args.project)
     source, projection_meta = _maybe_project(source, args, lat, lon, end)
     df = source.fetch(lat, lon, start, end, tz_offset)
-    df = finalize(df, rain_units=args.rain_units, keep_cloud=args.keep_cloud)
+    snow_units = args.snow_units or ('depth' if source_name == 'barra-silo'
+                                     else 'water-equivalent')
+    df = finalize(df, rain_units=args.rain_units, keep_cloud=args.keep_cloud,
+                  snow_units=snow_units)
     write_met_csv(df, args.output, timestep=source.timestep)
     print(f"[INFO] Saved {len(df)} rows to {args.output}")
     if projection_meta:
         if projection_meta.get('method') == 'narclim':
             projection_meta['narclim'] = getattr(source, 'provenance', {})
+        projection_meta['snow_units'] = snow_units
         _write_provenance(args, df, lat, lon, source_name, projection_meta)
 
     if args.plot is not None:
@@ -436,7 +448,11 @@ def _narclim_provenance(args, df, lat, lon, source_name, projection_meta):
             '4 km on SEAus-04), not the lake surface.',
             'SoilTemp is AirTemp plus the observed mean soil-air offset for '
             'that month and hour; NARCliM2.0 publishes no hourly soil '
-            'temperature. Snow is zero in the projected part.',
+            'temperature.',
+            'Snow in the projected part is the corrected precipitation split by '
+            'wet-bulb temperature (zero where the observations average under '
+            '1 mm water equivalent a year). Gauges under-catch snow, so totals '
+            'at snowy sites may be low.',
             'Rain is NARCliM2.0\'s hourly precipitation rate ("time: point"), '
             'not an hourly accumulation.',
             'NARCliM2.0 radiation is stamped HH:30 as a mean over [HH, HH+1) '

@@ -5,13 +5,19 @@ from .utils import rain_to_units
 GLM_COLUMNS = ['time', 'AirTemp', 'ShortWave', 'LongWave', 'RelHum',
                'WindSpeed', 'Rain', 'Snow', 'SoilTemp']
 
+# GLM reads Snow as the depth of fresh snow and takes a tenth of it as water
+# (glm_surface.c; snow_water_equivalent = 0.1).
+GLM_SNOW_DEPTH_RATIO = 10.0
 
-def finalize(df, rain_units='m/day', keep_cloud=False):
+
+def finalize(df, rain_units='m/day', keep_cloud=False,
+             snow_units='water-equivalent'):
     """Shared post-processing applied to every source's normalized DataFrame.
 
     Orders columns, clips physically impossible values, converts rain units
     from the internal m/day convention, rounds, and warns about duplicate or
-    missing timestamps.
+    missing timestamps. With snow_units='depth', Snow is written as the depth
+    of fresh snow GLM expects instead of its water equivalent.
     """
     df = df.copy()
     df['time'] = pd.to_datetime(df['time'])
@@ -39,6 +45,15 @@ def finalize(df, rain_units='m/day', keep_cloud=False):
     df['LongWave'] = df['LongWave'].clip(lower=0)
     for col in ('Rain', 'Snow'):
         df[col] = rain_to_units(df[col].clip(lower=0), rain_units)
+
+    if snow_units == 'depth':
+        df['Snow'] = df['Snow'] * GLM_SNOW_DEPTH_RATIO
+    elif snow_units != 'water-equivalent':
+        raise ValueError(f"Unknown snow units: {snow_units!r}")
+    elif df['Snow'].sum() > 0:
+        print("[WARN] Snow is written as water equivalent, but GLM reads it as "
+              "snow depth and keeps a tenth of it as water. Use --snow-units "
+              "depth for a file GLM will use with snow.")
 
     columns = list(GLM_COLUMNS)
     if keep_cloud and 'Cloud' in df.columns:
